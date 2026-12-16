@@ -1,0 +1,98 @@
+# deploy-gui
+
+Application Windows (Rust, eframe/egui) qui remplace `..\deploy.bat` : compile Middara
+(back Spring Boot, front Angular), livre les images Docker sur le Raspberry Pi par ssh, puis
+synchronise la base de prod vers la base locale.
+
+## Règle absolue : une seule sortie, `target\release\deploy-gui.exe`
+
+L'utilisateur lance l'application par un raccourci situé dans le dossier parent,
+`D:\Projects\middara\deploy-gui.exe.lnk`, qui pointe vers
+`D:\Projects\middara\deploy-gui\target\release\deploy-gui.exe`.
+
+- Un build ailleurs le laisse sur une ancienne version, sans que rien ne le signale.
+- Ne pas renommer ni déplacer l'exe, le dossier `deploy-gui` ou le paquet Cargo (`name`) sans
+  mettre à jour le raccourci.
+
+| À utiliser   | Équivaut à                           |
+| ------------ | ------------------------------------ |
+| `cargo b`    | `cargo build --release`              |
+| `cargo t`    | `cargo test --release`               |
+| `cargo r`    | `cargo run --release`                |
+| `cargo lint` | `cargo clippy --release --all-targets` |
+
+- Jamais `cargo build` / `test` / `run` / `clippy` / `check` sans `--release` : cela recrée
+  `target\debug` (à supprimer s'il apparaît). Pas de `--target-dir` ni de copie de l'exe.
+- Toute modification se termine par un `cargo b` réussi, sinon l'exe du raccourci est périmé.
+- `Accès refusé (os error 5)` au build : l'application est ouverte. Demander à l'utilisateur de
+  la fermer, ne pas la tuer (un déploiement peut être en cours) ni compiler ailleurs.
+
+## Aucun secret dans git
+
+- Mots de passe, utilisateur et adresse du Pi, nom Tailscale : uniquement dans `.env`, ignoré par
+  git. Ni dans le code, ni dans les tests, la démo, `deploy.toml` ou `docker-compose.yml`.
+- Nouvelle clé : l'ajouter à `ENV_KEYS` (`config.rs`) et, sans valeur, à `.env.example`.
+
+## Vérifier un changement
+
+- `target\release\deploy-gui.exe --demo` : déploiement complet simulé (~40 s), lancé tout seul
+  dès que Docker répond. Aucune commande de déploiement ni ssh, historique non écrit.
+  Toute nouvelle étape ou tout nouvel accès au Pi doit avoir sa branche `runner::demo_mode()`.
+- `cargo t -- --ignored` contacte le vrai Pi : seulement si c'est voulu.
+- Ne jamais lancer un vrai déploiement pour tester : il touche la prod et recrée la base locale.
+
+## Architecture (`src/`)
+
+| Fichier      | Rôle |
+| ------------ | ---- |
+| `main.rs`    | `App` (état), `View` (onglet affiché), réception des messages, Docker, fin de déploiement |
+| `ui.rs`      | Tout le rendu (`impl App`) : en-tête, timeline, onglets, journal, modales |
+| `runner.rs`  | `Plan` → `StepKind` → exécution des étapes ; mode démo |
+| `exec.rs`    | Processus externes : sortie en direct, pipelines, copies avec progression, annulation |
+| `backend.rs` | Suivi du conteneur Spring Boot après déploiement (`docker inspect` + `docker logs -f`) |
+| `health.rs`  | Relevé du Pi toutes les 10 min : sauvegardes, certificat, disques |
+| `term.rs`    | Terminal ssh interactif (ConPTY + vt100) |
+| `docker.rs`  | Détection et lancement de Docker Desktop |
+| `config.rs`  | `deploy.toml`, `.env` et valeurs par défaut |
+| `guide.rs`   | Guide intégré (bouton « ? ») : connexion au Pi par Tailscale, autre PC |
+| `history.rs` | Dernier déploiement (`.deploy-gui-last.json`, ignoré par git) |
+| `ansi.rs`, `theme.rs` | Couleurs ANSI et coloration des logs ; palette, polices, style |
+
+Icône : `assets/icon.ico` est embarquée dans l'exe par `build.rs` (Explorateur, raccourci) et
+`assets/icon.png` sert à la fenêtre et à la barre des tâches. Les deux viennent du logo du front,
+`..\middara-client\src\assets\images\middara_logo_gemini_new.png` : si celui-ci change, les
+régénérer (copies, pas de lien automatique ; `.ico` de 16 à 256 px).
+
+Le travail se fait dans des threads qui envoient des messages par `mpsc` et appellent
+`ctx.request_repaint()`. `App::logic` les dépile, `App::ui` dessine : ne jamais bloquer l'UI.
+
+## Comportements à connaître
+
+- **Fin de déploiement** (`App::start_backend_watch`) : si le plan contient le back et que l'étape
+  `Restart` a réussi, le suivi du back démarre et l'onglet « Backend » passe au premier plan.
+  Cela a lieu à la toute fin de la pipeline, synchro DB comprise, et même si cette synchro échoue
+  ou est annulée. Front seul, ou échec avant `Restart` : on reste sur l'onglet courant.
+- Le back est « en ligne » quand ses logs contiennent `Started … in N seconds` ; ce suivi ne fait
+  pas partie des étapes du déploiement.
+- Libérer `Backend` (`self.backend = None`) arrête le suivi et coupe sa connexion ssh.
+- Une étape de build ou de livraison en échec arrête tout ; une étape DB en échec ne fait que
+  sauter les étapes DB suivantes (`Outcome::DbSyncFailed`).
+- `Restart` utilise `--no-deps` pour ne pas redémarrer le back quand seul le front est déployé.
+- La racine du projet est ce dossier : premier parent de l'exe (ou du dossier courant) contenant
+  `docker-compose.yml` et `deploy.toml`. Les fichiers du même nom dans `..` ne sont plus lus.
+- Le back et le front restent dans leurs propres dépôts, à côté (`[sources]` dans `deploy.toml`).
+- `Transfer` envoie `.env` avec `docker-compose.yml` : docker compose le lit sur le Pi.
+- Le guide s'affiche aussi sous l'erreur « Configuration à compléter » (`.env` absent ou incomplet).
+  Le tenir à jour, ainsi que `README.md`, si les prérequis ou les options ssh changent.
+- Une nouvelle clé de `deploy.toml` demande un champ et son défaut dans `config.rs`.
+
+## Conventions
+
+- Commentaires du code en français **sans accents** ; textes affichés en français **avec accents**.
+- Erreurs : `Result<_, String>` avec un message français affichable tel quel.
+- Tout processus externe : `CREATE_NO_WINDOW` (sinon une console clignote) et
+  `env_remove("NoDefaultCurrentDirectoryInExePath")`. Dans `runner.rs`, passer par `Exec`.
+- ssh non interactif : `BatchMode=yes` et `ConnectTimeout=10` (authentification par clé).
+- Couleurs et polices : constantes et fonctions de `theme.rs`, pas de valeurs en dur dans `ui.rs`.
+- Édition Rust 2024 (`if let … && …` autorisé). Windows uniquement.
+- Python se lance avec `py` (`python` échoue dans Git Bash : alias du Microsoft Store).

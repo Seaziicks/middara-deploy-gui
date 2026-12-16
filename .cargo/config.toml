@@ -1,0 +1,8 @@
+# Une seule version de l'application : tout se compile en release,
+# vers target/release/deploy-gui.exe (cible du raccourci deploy-gui.exe.lnk).
+# `cargo build` ne peut pas etre redefini : utiliser `cargo b` (ou `cargo build --release`).
+[alias]
+b = "build --release"
+r = "run --release"
+t = "test --release"
+lint = "clippy --release --all-targets"

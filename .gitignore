@@ -1,0 +1,11 @@
+# Secrets et adresses personnelles (modele : .env.example)
+.env
+.env.*
+!.env.example
+
+# Compilation
+/target/
+
+# Fichiers ecrits par l'application
+/.deploy-gui-last.json
+/*.tar

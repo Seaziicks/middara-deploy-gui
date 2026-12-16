@@ -1,0 +1,32 @@
+# Configuration de deploy-gui (equivalent des SET en tete de deploy.bat).
+# Ce fichier est versionne : secrets et adresses vont dans .env (modele : .env.example).
+# Toutes les cles sont facultatives : les valeurs ci-dessous sont celles par defaut.
+
+[sources]
+# Depots du back et du front : chemins relatifs a ce fichier, ou absolus
+back = "../middara-back"
+front = "../middara-client"
+
+[pi]
+# Utilisateur et adresse : PI_USER et PI_HOST dans .env
+dir = "/mnt/usb/middara-app"
+compose_project = "middara-v2"
+
+[local_db]
+container = "local-middara-db-local-1"
+user = "middara_user"
+name = "middara"
+
+[remote_backup]
+# Conteneur tiredofit/db-backup (cf. docker-compose.yml) : dumps zstd dans /backup
+container = "middara-db-backup"
+latest_link = "/backup/latest-pgsql_middara_middara-db"
+
+[backend]
+# Conteneur Spring Boot sur le Pi, suivi (etat + logs) apres un deploiement backend
+container = "spring-backend"
+
+[docker]
+desktop_path = 'C:\Program Files\Docker\Docker\Docker Desktop.exe'
+# Delai max d'attente du moteur apres lancement de Docker Desktop
+start_timeout_secs = 180

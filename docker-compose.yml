@@ -1,0 +1,91 @@
+version: "3.9"
+
+services:
+  middara-db:
+    image: postgres:18.7
+    container_name: middara-db-deployment
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: middara_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?absent de .env}
+      POSTGRES_DB: middara
+    ports:
+        - "15433:5432"
+    volumes:
+      # PG 18+ : le volume se monte sur /var/lib/postgresql (donnees dans 18/docker).
+      # /mnt/usb/db14 contient les anciennes donnees PG 14 (conservees pour retour arriere).
+      - /mnt/usb/db18:/var/lib/postgresql
+    networks:
+      - app-network
+
+  middara-db-backup:
+    # Version figee par digest (v4.1.100, build du 2026-03-13, pg_dump 18.3) : `latest` change
+    # la version de pg_dump sans prevenir. Docker Hub ne publie plus que le tag `latest`.
+    image: tiredofit/db-backup@sha256:761d8613c2c5921ea71f91408eadfe2ad43294c0731abc5b5e0cfc241696e08a
+    container_name: middara-db-backup
+    restart: always
+    # On utilise les networks plutôt que les "links" (plus moderne)
+    networks:
+      - app-network
+    volumes:
+      - /mnt/usb/backups:/backup
+    environment:
+      - CONTAINER_UID=1000
+      - CONTAINER_GID=1000
+      - TIMEZONE=Europe/Paris
+      - DB_TYPE=postgres
+      - DB_HOST=middara-db
+      - DB_NAME=middara
+      - DB_USER=middara_user
+      - DB_PASS=${DB_PASSWORD:?absent de .env}
+
+      # Planification (variables v4) : tous les jours a 3h00, heure de Paris
+      - DEFAULT_BACKUP_BEGIN=0300
+      - DEFAULT_BACKUP_INTERVAL=1440
+      - CONTAINER_ENABLE_SCHEDULING=TRUE
+
+      # Ce conteneur n'envoie rien sur Google Drive et ne purge rien : l'upload (rclone)
+      # et la retention (30 jours) sont faits par le cron root du Pi a 3h15 :
+      # ~/scripts/upload_middara_db_backup.sh
+      - CONTAINER_ENABLE_MONITORING=FALSE       # On coupe Zabbix
+      
+      - LOG_LEVEL=info
+      - DEBUG=TRUE
+          
+  backend:
+    image: middara-backend:latest # Remplacement de 'build:'
+    container_name: spring-backend
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    depends_on:
+      - middara-db
+    environment:
+      SPRING_PROFILES_ACTIVE: docker-deployment,import,story-import
+      # Configuration CORS (Attention : pas d'espaces entre les virgules)
+      # Note : On garde localhost pour les tests éventuels en local
+      SECURITY_CORS_ALLOWEDORIGINS: ${CORS_ALLOWED_ORIGINS:?absent de .env}
+      # Connection à la db
+      SPRING_DATASOURCE_URL: jdbc:postgresql://middara-db:5432/middara
+      SPRING_DATASOURCE_USERNAME: middara_user
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?absent de .env}
+    networks:
+      - app-network
+
+  frontend:
+    image: middara-frontend:latest # Remplacement de 'build:'
+    container_name: angular-frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /mnt/usb/middara-app/certs:/etc/nginx/certs:ro
+    depends_on:
+      - backend
+    networks:
+      - app-network
+
+networks:
+  app-network:
+    driver: bridge
