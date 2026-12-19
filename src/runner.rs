@@ -170,6 +170,32 @@ impl Plan {
         s
     }
 
+    /// Services docker compose deployes.
+    fn services(&self) -> String {
+        let mut services = Vec::new();
+        if self.back {
+            services.push("backend");
+        }
+        if self.front {
+            services.push("frontend");
+        }
+        services.join(" ")
+    }
+
+    /// Commandes docker compose de l'etape `Restart`.
+    fn restart_commands(&self) -> [String; 2] {
+        // Sans le backend dans le plan, les conteneurs existants (backend, DB) ne sont jamais
+        // recrees, meme si .env, docker-compose.yml ou leur image ont change : `up` le ferait, et
+        // couperait le backend. Ces changements attendent le prochain deploiement du backend.
+        let others = if self.back { "" } else { "--no-recreate " };
+        [
+            // --no-deps : seulement les services deployes, sans ceux dont ils dependent
+            format!("up -d --no-deps --force-recreate {}", self.services()),
+            // Demarre les autres services s'ils ne tournent pas.
+            format!("up -d {others}--remove-orphans"),
+        ]
+    }
+
     pub fn describe(&self) -> String {
         let mut parts = Vec::new();
         if self.back {
@@ -752,20 +778,13 @@ impl Runner {
     }
 
     fn restart(&self) -> StepRes {
-        let mut services = Vec::new();
-        if self.plan.back {
-            services.push("backend");
+        let services = self.plan.services();
+        for args in self.plan.restart_commands() {
+            self.ex.run(self.remote_compose(&args))?;
         }
-        if self.plan.front {
-            services.push("frontend");
+        if !self.plan.back {
+            self.log(LogKind::Info, "Backend et base de prod non redémarrés : seul le front est déployé");
         }
-        let services = services.join(" ");
-        // --no-deps : ne redemarre pas le backend (ni la DB) quand seul le frontend est deploye.
-        self.ex.run(self.remote_compose(&format!(
-            "up -d --no-deps --force-recreate {services}"
-        )))?;
-        // Demarre les autres services s'ils ne tournent pas (no-op s'ils sont a jour).
-        self.ex.run(self.remote_compose("up -d --remove-orphans"))?;
         Ok(StepResult::Done(Some(services)))
     }
 
@@ -1121,6 +1140,21 @@ mod tests {
         assert!(!resume.load(Ordering::Relaxed), "un clic ne sert qu'une fois");
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(wait_resume(&resume, &cancel), Err(CANCELLED.to_string()));
+    }
+
+    /// Front seul, avec ou sans synchro DB : le backend n'est jamais redemarre.
+    #[test]
+    fn front_only_leaves_backend_alone() {
+        for db_sync in [false, true] {
+            let [deployed, others] = Plan { back: false, front: true, db_sync }.restart_commands();
+            assert_eq!(deployed, "up -d --no-deps --force-recreate frontend");
+            assert!(others.contains("--no-recreate"));
+
+            let [deployed, others] = Plan { back: true, front: true, db_sync }.restart_commands();
+            assert_eq!(deployed, "up -d --no-deps --force-recreate backend frontend");
+            assert!(!others.contains("--no-recreate"));
+        }
+        assert!(!Plan { back: false, front: false, db_sync: true }.steps().contains(&StepKind::Restart));
     }
 
     /// Quel que soit le plan, la connexion est verifiee avant tout acces au Pi.

@@ -85,7 +85,10 @@ Le travail se fait dans des threads qui envoient des messages par `mpsc` et appe
   détourne l'adresse du Pi. Avant la première étape qui le joint (`StepKind::opens_pi`), une
   connexion ssh d'essai ; en échec, le déploiement attend le bouton « Reprendre », sans limite de
   temps, et recommence l'essai. Rien n'est envoyé avant.
-- `Restart` utilise `--no-deps` pour ne pas redémarrer le back quand seul le front est déployé.
+- Sans le back dans le plan, `Restart` ne doit jamais le redémarrer (`Plan::restart_commands`) :
+  `--no-deps` pour le front, puis `--no-recreate` pour les autres services, sinon `up` recrée le back
+  dès que `.env`, `docker-compose.yml` ou son image a changé. Ces changements ne s'appliquent donc
+  qu'au prochain déploiement du back.
 - La racine du projet est ce dossier : premier parent de l'exe (ou du dossier courant) contenant
   `docker-compose.yml` et `deploy.toml`. Les fichiers du même nom dans `..` ne sont plus lus.
 - Le back et le front restent dans leurs propres dépôts, à côté (`[sources]` dans `deploy.toml`).
