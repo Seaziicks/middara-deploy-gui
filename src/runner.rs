@@ -587,7 +587,18 @@ impl Runner {
         ];
         args.extend_from_slice(extra);
         args.extend(["-f", &dockerfile, &dir]);
-        self.ex.run(self.cmd("docker", &args))?;
+        let mut c = self.cmd("docker", &args);
+        // buildx s'authentifie lui-meme aupres de Docker Hub, sans le proxy de Docker Desktop : le
+        // VPN d'entreprise coupe cette connexion directe.
+        if let Some(proxy) = &self.cfg.docker.proxy {
+            if crate::docker::proxy_reachable(proxy) {
+                self.log(LogKind::Info, "🌐 Proxy d'entreprise joignable : utilisé pour ce build");
+                c.env("HTTPS_PROXY", proxy);
+            } else {
+                self.log(LogKind::Info, "🌐 Proxy d'entreprise injoignable : build en connexion directe");
+            }
+        }
+        self.ex.run(c)?;
         Ok(StepResult::Done(None))
     }
 

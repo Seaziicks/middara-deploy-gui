@@ -1,6 +1,6 @@
 //! Configuration : equivalent des `SET` en tete de deploy.bat.
 //! Lue a la racine du projet (ce depot) : `deploy.toml` (versionne) pour les reglages, et deux
-//! fichiers ignores par git : `.env.local` (ce PC : adresse du Pi) et `.env` (secrets de
+//! fichiers ignores par git : `.env.local` (ce PC : adresse du Pi, proxy) et `.env` (secrets de
 //! la prod, envoye sur le Pi).
 
 use serde::Deserialize;
@@ -13,6 +13,8 @@ const ENV_KEYS: [&str; 2] = ["DB_PASSWORD", "CORS_ALLOWED_ORIGINS"];
 /// Reglages de ce PC, a la racine du projet ; jamais envoye sur le Pi.
 const LOCAL_ENV_FILE: &str = ".env.local";
 const LOCAL_ENV_KEYS: [&str; 2] = ["PI_USER", "PI_HOST"];
+/// Cle facultative de `.env.local` : proxy des builds Docker (cf. `DockerCfg::proxy`).
+const PROXY_KEY: &str = "BUILD_PROXY";
 
 #[derive(Deserialize, Clone)]
 #[serde(default)]
@@ -92,6 +94,10 @@ pub struct HealthCfg {
 pub struct DockerCfg {
     pub desktop_path: PathBuf,
     pub start_timeout_secs: u64,
+    /// `BUILD_PROXY` dans `.env.local`, facultatif : proxy d'entreprise, utilise par les builds
+    /// seulement quand il repond (VPN actif).
+    #[serde(skip)]
+    pub proxy: Option<String>,
 }
 
 impl Default for Config {
@@ -163,6 +169,7 @@ impl Default for DockerCfg {
         Self {
             desktop_path: PathBuf::from(r"C:\Program Files\Docker\Docker\Docker Desktop.exe"),
             start_timeout_secs: 180,
+            proxy: None,
         }
     }
 }
@@ -190,7 +197,7 @@ impl Config {
         Ok(cfg)
     }
 
-    /// Adresse du Pi, lue dans `.env.local`. `.env` ne sert qu'a docker-compose.yml sur le
+    /// Adresse du Pi et proxy, lus dans `.env.local`. `.env` ne sert qu'a docker-compose.yml sur le
     /// Pi, mais doit etre rempli avant de deployer. Le mode demo se passe des deux.
     fn load_env(&mut self) -> Result<(), String> {
         if crate::runner::demo_mode() {
@@ -203,6 +210,7 @@ impl Config {
         let get = |k: &str| local.get(k).cloned().unwrap_or_default();
         self.pi.user = get("PI_USER");
         self.pi.host = get("PI_HOST");
+        self.docker.proxy = Some(get(PROXY_KEY)).filter(|p| !p.is_empty());
         Ok(())
     }
 
@@ -317,9 +325,10 @@ mod tests {
     /// rien de propre a ce PC dans `.env`, envoye sur le Pi.
     #[test]
     fn env_examples_are_complete_and_empty() {
+        let local: Vec<&str> = LOCAL_ENV_KEYS.into_iter().chain([PROXY_KEY]).collect();
         for (example, keys) in [
             (include_str!("../.env.example"), ENV_KEYS.to_vec()),
-            (include_str!("../.env.local.example"), LOCAL_ENV_KEYS.to_vec()),
+            (include_str!("../.env.local.example"), local),
         ] {
             let env = parse_env(example);
             assert_eq!(env.len(), keys.len());

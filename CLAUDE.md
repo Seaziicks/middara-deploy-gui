@@ -32,9 +32,10 @@ L'utilisateur lance l'application par un raccourci situé dans le dossier parent
 - Deux fichiers ignorés par git, jamais leurs valeurs dans le code, les tests, la démo, `deploy.toml`
   ou `docker-compose.yml` :
   - `.env` : secrets de la prod, lus par `docker-compose.yml`. Seul envoyé sur le Pi.
-  - `.env.local` : ce PC (utilisateur et adresse du Pi, nom Tailscale). Jamais envoyé.
+  - `.env.local` : ce PC (utilisateur et adresse du Pi, nom Tailscale, proxy). Jamais envoyé.
 - Nouvelle clé : l'ajouter à `ENV_KEYS` ou `LOCAL_ENV_KEYS` (`config.rs`) et, sans valeur, au modèle
   `.example` du même fichier.
+  `BUILD_PROXY` est la seule facultative : proxy des builds Docker, utilisé s'il est joignable.
 
 ## Vérifier un changement
 

@@ -2,6 +2,7 @@
 
 use crate::exec::CREATE_NO_WINDOW;
 use std::io::Read;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -52,6 +53,26 @@ pub fn check() -> Result<String, String> {
     Err(reason.to_string())
 }
 
+/// Le proxy accepte-t-il une connexion ? Non sans VPN : son nom est alors inconnu.
+pub fn proxy_reachable(proxy: &str) -> bool {
+    let Some(address) = proxy_address(proxy) else { return false };
+    address.to_socket_addrs().is_ok_and(|mut found| {
+        found.any(|a| TcpStream::connect_timeout(&a, Duration::from_secs(2)).is_ok())
+    })
+}
+
+/// `http://user:mdp@hote:8080/` -> (`hote`, 8080) ; port 80 par defaut.
+fn proxy_address(proxy: &str) -> Option<(String, u16)> {
+    let rest = proxy.split_once("://").map_or(proxy, |(_, r)| r);
+    let authority = rest.split('/').next()?;
+    let host_port = authority.rsplit('@').next()?;
+    let (host, port) = match host_port.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse().ok()?),
+        None => (host_port, 80),
+    };
+    (!host.is_empty()).then(|| (host.to_string(), port))
+}
+
 /// Lance Docker Desktop puis attend que le moteur reponde.
 pub fn start(desktop: &Path, timeout: Duration) -> Result<String, String> {
     if !desktop.is_file() {
@@ -76,5 +97,33 @@ pub fn start(desktop: &Path, timeout: Duration) -> Result<String, String> {
                 timeout.as_secs()
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_addresses() {
+        for (proxy, expected) in [
+            ("http://proxy.exemple.local:8080/", Some(("proxy.exemple.local", 8080))),
+            ("proxy.exemple.local:3128", Some(("proxy.exemple.local", 3128))),
+            ("http://nom:mdp@proxy.exemple.local:8080", Some(("proxy.exemple.local", 8080))),
+            ("http://proxy.exemple.local", Some(("proxy.exemple.local", 80))),
+            ("http://proxy.exemple.local:port", None),
+            ("", None),
+        ] {
+            assert_eq!(proxy_address(proxy), expected.map(|(h, p)| (h.to_string(), p)), "{proxy}");
+        }
+    }
+
+    #[test]
+    fn proxy_reachable_only_when_listening() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = format!("http://{}/", listener.local_addr().unwrap());
+        assert!(proxy_reachable(&proxy));
+        drop(listener);
+        assert!(!proxy_reachable(&proxy));
     }
 }

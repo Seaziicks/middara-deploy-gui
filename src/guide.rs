@@ -158,6 +158,12 @@ fn sections(cfg: &Config) -> Vec<Section> {
             title: "En cas de problème",
             blocks: vec![
                 Fix(
+                    "failed to fetch oauth token",
+                    "Le VPN d'entreprise coupe l'accès direct à Docker Hub. Mettez l'adresse du proxy dans BUILD_PROXY \
+                     (fichier .env.local), puis relancez l'application : il ne sert que lorsqu'il est joignable."
+                        .into(),
+                ),
+                Fix(
                     "Could not resolve hostname",
                     "Tailscale est arrêté sur ce PC, ou MagicDNS est désactivé. Dans ce second cas, mettez dans PI_HOST \
                      l'adresse en 100.x.y.z du Pi, donnée par « tailscale status »."
