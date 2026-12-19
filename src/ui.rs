@@ -147,6 +147,21 @@ fn one_line(ui: &Ui, text: &str, font: egui::FontId, color: Color32, max_w: f32)
     ui.painter().layout_job(job)
 }
 
+/// Texte pose sur la meme ligne de base qu'un voisin ecrit en `beside`, dans une rangee centree :
+/// egui centre les hauteurs de ligne, et deux polices differentes s'y retrouvent decalees.
+fn label_beside(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32, beside: egui::FontId) -> Response {
+    // Ligne de base, depuis le milieu de la ligne
+    let baseline = |g: &egui::Galley| {
+        g.rows.first().and_then(|r| r.glyphs.first().map(|c| r.pos.y + c.pos.y)).unwrap_or(0.0) - g.size().y / 2.0
+    };
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, color);
+    let neighbour = ui.painter().layout_no_wrap("0".into(), beside, color);
+    let shift = baseline(&neighbour) - baseline(&galley);
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min + vec2(0.0, shift), galley, color);
+    resp
+}
+
 /// Pastille arrondie (fond + bordure) contenant une rangee d'elements.
 fn chip<R>(ui: &mut Ui, fill: Color32, stroke: Color32, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::NONE
@@ -317,7 +332,7 @@ impl App {
                     self.check_docker();
                 }
                 chip(ui, tint(OK, 16), tint(OK, 70), |ui| {
-                    ui.label(RichText::new(v).font(mono(12.0)).color(TEXT_2));
+                    label_beside(ui, &v, mono(12.0), TEXT_2, sb(13.0));
                     ui.label(RichText::new("Docker").font(sb(13.0)).color(TEXT));
                     let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                     glow_dot(ui.painter(), r.center(), OK);
@@ -341,7 +356,7 @@ impl App {
             DockerState::Starting(t) => {
                 let elapsed = fmt_dur(t.elapsed());
                 chip(ui, tint(WARN, 16), tint(WARN, 80), |ui| {
-                    ui.label(RichText::new(elapsed).font(mono(12.0)).color(TEXT_2));
+                    label_beside(ui, &elapsed, mono(12.0), TEXT_2, sb(13.0));
                     ui.label(RichText::new("Démarrage de Docker…").font(sb(13.0)).color(WARN));
                     ui.add(egui::Spinner::new().size(12.0).color(WARN));
                 });
