@@ -1,5 +1,6 @@
 # Configuration de deploy-gui (equivalent des SET en tete de deploy.bat).
-# Ce fichier est versionne : secrets et adresses vont dans .env (modele : .env.example).
+# Ce fichier est versionne : les secrets de la prod vont dans .env, les adresses propres a ce PC
+# dans .env.local (modeles : .env.example, .env.local.example).
 # Toutes les cles sont facultatives : les valeurs ci-dessous sont celles par defaut.
 
 [sources]
@@ -8,7 +9,7 @@ back = "../middara-back"
 front = "../middara-client"
 
 [pi]
-# Utilisateur et adresse : PI_USER et PI_HOST dans .env
+# Utilisateur et adresse : PI_USER et PI_HOST dans .env.local
 dir = "/mnt/usb/middara-app"
 compose_project = "middara-v2"
 

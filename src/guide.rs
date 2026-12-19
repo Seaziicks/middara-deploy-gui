@@ -90,19 +90,19 @@ fn sections(cfg: &Config) -> Vec<Section> {
             title: "Indiquer l'adresse Tailscale à l'application",
             blocks: vec![
                 Text(
-                    "Dans le fichier .env du dossier deploy-gui (s'il n'existe pas, copiez .env.example), remplissez \
-                     l'utilisateur et l'adresse du Pi :"
+                    "Dans le fichier .env.local du dossier deploy-gui (s'il n'existe pas, copiez .env.local.example), \
+                     remplissez l'utilisateur et l'adresse du Pi :"
                         .into(),
                 ),
                 Code(format!("PI_USER={user}\nPI_HOST={host}")),
                 Text(
-                    "Remplissez aussi DB_PASSWORD, le mot de passe actuel de la base de prod, et \
-                     CORS_ALLOWED_ORIGINS, les adresses du site. Ce fichier est envoyé sur le Pi à chaque \
-                     déploiement."
+                    "Dans le fichier .env (modèle : .env.example), remplissez DB_PASSWORD, le mot de passe actuel de \
+                     la base de prod, et CORS_ALLOWED_ORIGINS, les adresses du site. Seul ce fichier est envoyé \
+                     sur le Pi, à chaque déploiement."
                         .into(),
                 ),
                 Text(
-                    "Relancez l'application : le fichier n'est lu qu'au démarrage. Cette adresse fonctionne aussi à \
+                    "Relancez l'application : ces fichiers ne sont lus qu'au démarrage. Cette adresse fonctionne aussi à \
                      la maison, tant que Tailscale est actif sur ce PC."
                         .into(),
                 ),
@@ -130,7 +130,7 @@ fn sections(cfg: &Config) -> Vec<Section> {
                         .into(),
                 ),
                 Text(
-                    "Git ne transporte pas .env : recréez-le à partir de .env.example. L'exe n'y est pas non plus : \
+                    "Git ne transporte ni .env ni .env.local : recréez-les à partir de leurs modèles (.example). L'exe n'y est pas non plus : \
                      avec Rust installé, compilez-le dans deploy-gui :"
                         .into(),
                 ),

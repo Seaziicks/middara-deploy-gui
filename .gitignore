@@ -1,7 +1,8 @@
-# Secrets et adresses personnelles (modele : .env.example)
+# Secrets de la prod et reglages de ce PC (modeles : .env.example, .env.local.example)
 .env
 .env.*
 !.env.example
+!.env.local.example
 
 # Compilation
 /target/

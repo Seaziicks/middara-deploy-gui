@@ -29,9 +29,12 @@ L'utilisateur lance l'application par un raccourci situé dans le dossier parent
 
 ## Aucun secret dans git
 
-- Mots de passe, utilisateur et adresse du Pi, nom Tailscale : uniquement dans `.env`, ignoré par
-  git. Ni dans le code, ni dans les tests, la démo, `deploy.toml` ou `docker-compose.yml`.
-- Nouvelle clé : l'ajouter à `ENV_KEYS` (`config.rs`) et, sans valeur, à `.env.example`.
+- Deux fichiers ignorés par git, jamais leurs valeurs dans le code, les tests, la démo, `deploy.toml`
+  ou `docker-compose.yml` :
+  - `.env` : secrets de la prod, lus par `docker-compose.yml`. Seul envoyé sur le Pi.
+  - `.env.local` : ce PC (utilisateur et adresse du Pi, nom Tailscale). Jamais envoyé.
+- Nouvelle clé : l'ajouter à `ENV_KEYS` ou `LOCAL_ENV_KEYS` (`config.rs`) et, sans valeur, au modèle
+  `.example` du même fichier.
 
 ## Vérifier un changement
 
@@ -53,7 +56,7 @@ L'utilisateur lance l'application par un raccourci situé dans le dossier parent
 | `health.rs`  | Relevé du Pi toutes les 10 min : sauvegardes, certificat, disques |
 | `term.rs`    | Terminal ssh interactif (ConPTY + vt100) |
 | `docker.rs`  | Détection et lancement de Docker Desktop |
-| `config.rs`  | `deploy.toml`, `.env` et valeurs par défaut |
+| `config.rs`  | `deploy.toml`, `.env`, `.env.local` et valeurs par défaut |
 | `guide.rs`   | Guide intégré (bouton « ? ») : connexion au Pi par Tailscale, autre PC |
 | `history.rs` | Dernier déploiement (`.deploy-gui-last.json`, ignoré par git) |
 | `ansi.rs`, `theme.rs` | Couleurs ANSI et coloration des logs ; palette, polices, style |
@@ -82,7 +85,8 @@ Le travail se fait dans des threads qui envoient des messages par `mpsc` et appe
   `docker-compose.yml` et `deploy.toml`. Les fichiers du même nom dans `..` ne sont plus lus.
 - Le back et le front restent dans leurs propres dépôts, à côté (`[sources]` dans `deploy.toml`).
 - `Transfer` envoie `.env` avec `docker-compose.yml` : docker compose le lit sur le Pi.
-- Le guide s'affiche aussi sous l'erreur « Configuration à compléter » (`.env` absent ou incomplet).
+- Le guide s'affiche aussi sous l'erreur « Configuration à compléter » (`.env` ou
+  `.env.local` absent ou incomplet).
   Le tenir à jour, ainsi que `README.md`, si les prérequis ou les options ssh changent.
 - Une nouvelle clé de `deploy.toml` demande un champ et son défaut dans `config.rs`.
 

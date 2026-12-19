@@ -1,14 +1,18 @@
 //! Configuration : equivalent des `SET` en tete de deploy.bat.
-//! Lue a la racine du projet (ce depot) : `deploy.toml` (versionne) pour les reglages, `.env`
-//! (ignore par git) pour l'adresse du Pi et les secrets.
+//! Lue a la racine du projet (ce depot) : `deploy.toml` (versionne) pour les reglages, et deux
+//! fichiers ignores par git : `.env.local` (ce PC : adresse du Pi) et `.env` (secrets de
+//! la prod, envoye sur le Pi).
 
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// Secrets et adresse du Pi, a la racine du projet ; envoye aussi sur le Pi pour docker compose.
+/// Secrets de la prod, a la racine du projet ; envoye sur le Pi, lu par docker compose.
 pub const ENV_FILE: &str = ".env";
-const ENV_KEYS: [&str; 4] = ["PI_USER", "PI_HOST", "DB_PASSWORD", "CORS_ALLOWED_ORIGINS"];
+const ENV_KEYS: [&str; 2] = ["DB_PASSWORD", "CORS_ALLOWED_ORIGINS"];
+/// Reglages de ce PC, a la racine du projet ; jamais envoye sur le Pi.
+const LOCAL_ENV_FILE: &str = ".env.local";
+const LOCAL_ENV_KEYS: [&str; 2] = ["PI_USER", "PI_HOST"];
 
 #[derive(Deserialize, Clone)]
 #[serde(default)]
@@ -39,10 +43,10 @@ pub struct Sources {
 #[derive(Deserialize, Clone)]
 #[serde(default)]
 pub struct Pi {
-    /// `PI_USER` dans `.env`.
+    /// `PI_USER` dans `.env.local`.
     #[serde(skip)]
     pub user: String,
-    /// `PI_HOST` dans `.env`.
+    /// `PI_HOST` dans `.env.local`.
     #[serde(skip)]
     pub host: String,
     pub dir: String,
@@ -186,27 +190,38 @@ impl Config {
         Ok(cfg)
     }
 
-    /// Adresse du Pi lue dans `.env` ; toutes les cles doivent etre remplies (les autres servent
-    /// a docker-compose.yml sur le Pi). Le mode demo se passe de `.env`.
+    /// Adresse du Pi, lue dans `.env.local`. `.env` ne sert qu'a docker-compose.yml sur le
+    /// Pi, mais doit etre rempli avant de deployer. Le mode demo se passe des deux.
     fn load_env(&mut self) -> Result<(), String> {
         if crate::runner::demo_mode() {
             self.pi.user = "demo".into();
             self.pi.host = "raspberrypi.exemple.ts.net".into();
             return Ok(());
         }
-        let path = self.path(ENV_FILE);
-        let txt = std::fs::read_to_string(&path).map_err(|e| {
-            format!("Lecture de {} impossible : {e}. Copiez .env.example en .env, puis remplissez-le.", path.display())
-        })?;
-        let env = parse_env(&txt);
-        let get = |k: &str| env.get(k).cloned().unwrap_or_default();
-        let missing: Vec<&str> = ENV_KEYS.into_iter().filter(|k| get(k).is_empty()).collect();
-        if !missing.is_empty() {
-            return Err(format!("À remplir dans {} : {}.", path.display(), missing.join(", ")));
-        }
+        let local = self.read_env(LOCAL_ENV_FILE, &LOCAL_ENV_KEYS)?;
+        self.read_env(ENV_FILE, &ENV_KEYS)?;
+        let get = |k: &str| local.get(k).cloned().unwrap_or_default();
         self.pi.user = get("PI_USER");
         self.pi.host = get("PI_HOST");
         Ok(())
+    }
+
+    /// Lit un fichier de cles a la racine du projet ; celles de `required` doivent etre remplies.
+    fn read_env(&self, file: &str, required: &[&str]) -> Result<HashMap<String, String>, String> {
+        let path = self.path(file);
+        let txt = std::fs::read_to_string(&path).map_err(|e| {
+            format!(
+                "Lecture de {} impossible : {e}. Copiez {file}.example en {file}, puis remplissez-le.",
+                path.display()
+            )
+        })?;
+        let env = parse_env(&txt);
+        let missing: Vec<&str> =
+            required.iter().copied().filter(|k| env.get(*k).is_none_or(String::is_empty)).collect();
+        if !missing.is_empty() {
+            return Err(format!("À remplir dans {} : {}.", path.display(), missing.join(", ")));
+        }
+        Ok(env)
     }
 
     pub fn back_dir(&self) -> PathBuf {
@@ -298,13 +313,19 @@ mod tests {
         assert_eq!(env.len(), 4);
     }
 
-    /// Le modele versionne declare toutes les cles, sans aucune valeur.
+    /// Chaque modele versionne declare exactement les cles de son fichier, sans aucune valeur :
+    /// rien de propre a ce PC dans `.env`, envoye sur le Pi.
     #[test]
-    fn env_example_is_complete_and_empty() {
-        let env = parse_env(include_str!("../.env.example"));
-        assert_eq!(env.len(), ENV_KEYS.len());
-        for k in ENV_KEYS {
-            assert_eq!(env.get(k).map(String::as_str), Some(""), "{k}");
+    fn env_examples_are_complete_and_empty() {
+        for (example, keys) in [
+            (include_str!("../.env.example"), ENV_KEYS.to_vec()),
+            (include_str!("../.env.local.example"), LOCAL_ENV_KEYS.to_vec()),
+        ] {
+            let env = parse_env(example);
+            assert_eq!(env.len(), keys.len());
+            for k in keys {
+                assert_eq!(env.get(k).map(String::as_str), Some(""), "{k}");
+            }
         }
     }
 

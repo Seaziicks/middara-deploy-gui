@@ -19,8 +19,10 @@ Il faut [Rust](https://rustup.rs), Docker Desktop, un JDK 21, Node.js 22 et
 
    Pour une autre organisation, modifier `[sources]` dans `deploy.toml`.
 
-2. Dans `deploy-gui`, copier `.env.example` en `.env` et remplir les quatre valeurs.
+2. Dans `deploy-gui`, copier puis remplir les deux modèles :
+   - `.env.example` en `.env` : les secrets de la prod, envoyés sur le Pi à chaque déploiement ;
+   - `.env.local.example` en `.env.local` : les réglages de ce PC, jamais envoyés.
 3. Compiler avec `cargo b`, puis lancer `target\release\deploy-gui.exe`.
 4. Suivre le guide intégré (bouton « ? ») pour Tailscale et la clé ssh.
 
-`.env` contient les secrets : il est ignoré par git et ne doit jamais être versionné.
+`.env` et `.env.local` sont ignorés par git et ne doivent jamais être versionnés.
