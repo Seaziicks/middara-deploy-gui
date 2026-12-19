@@ -171,7 +171,9 @@ fn sections(cfg: &Config) -> Vec<Section> {
                 ),
                 Fix(
                     "Connection timed out",
-                    "Le Pi est éteint ou déconnecté de Tailscale, ou PI_HOST contient encore l'adresse du réseau local."
+                    "Un VPN d'entreprise est actif et détourne l'adresse du Pi : coupez-le, puis cliquez sur « Reprendre » \
+                     si un déploiement est en pause. Sinon, le Pi est éteint ou déconnecté de Tailscale, ou PI_HOST \
+                     contient encore l'adresse du réseau local."
                         .into(),
                 ),
                 Fix(

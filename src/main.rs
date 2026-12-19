@@ -19,7 +19,7 @@ use eframe::egui;
 use exec::{LogKind, LogLine};
 use chrono::{DateTime, Local};
 use history::LastDeploy;
-use runner::{FileProgress, Msg, Outcome, Plan, StepKind, StepState};
+use runner::{FileProgress, Msg, Outcome, Pause, Plan, StepKind, StepState};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -99,6 +99,11 @@ struct App {
 
     run_rx: Option<Receiver<Msg>>,
     cancel: Arc<AtomicBool>,
+    /// Pi injoignable : deploiement en pause, et signal du bouton « Reprendre ».
+    pause: Option<Pause>,
+    /// La pause vient de s'afficher : a amener a l'ecran, la timeline a pu defiler.
+    scroll_to_pause: bool,
+    resume: Arc<AtomicBool>,
     steps: Vec<StepView>,
     logs: Vec<LogLine>,
     /// Etape en cours : les lignes de log recues lui sont rattachees.
@@ -143,6 +148,9 @@ impl App {
             show_docker_modal: false,
             run_rx: None,
             cancel: Arc::new(AtomicBool::new(false)),
+            pause: None,
+            scroll_to_pause: false,
+            resume: Arc::new(AtomicBool::new(false)),
             steps: Vec::new(),
             logs: Vec::new(),
             current_step: None,
@@ -256,6 +264,8 @@ impl App {
         let Ok(cfg) = &self.cfg else { return };
         let (tx, rx) = mpsc::channel();
         self.cancel = Arc::new(AtomicBool::new(false));
+        self.resume = Arc::new(AtomicBool::new(false));
+        self.pause = None;
         self.steps = plan
             .steps()
             .into_iter()
@@ -273,7 +283,13 @@ impl App {
         self.view = View::Log; // le journal du deploiement passe au premier plan
         self.autoscroll = None;
         self.run_rx = Some(rx);
-        runner::spawn(cfg.clone(), plan, tx, self.ctx.clone(), self.cancel.clone());
+        runner::spawn(cfg.clone(), plan, tx, self.ctx.clone(), self.cancel.clone(), self.resume.clone());
+    }
+
+    /// Clic sur « Reprendre » : le deploiement reessaie de joindre le Pi.
+    fn resume_run(&mut self) {
+        self.pause = Some(Pause::Checking); // sans attendre le runner : pas de double clic
+        self.resume.store(true, Ordering::Relaxed);
     }
 
     fn cancel_run(&mut self) {
@@ -310,7 +326,18 @@ impl App {
                         s.files = files;
                     }
                 }
+                Msg::Pause(pause) => {
+                    if matches!(pause, Some(Pause::Waiting { .. })) {
+                        self.scroll_to_pause = true;
+                        // fait clignoter la barre des taches si la fenetre est en arriere-plan
+                        self.ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                            egui::UserAttentionType::Informational,
+                        ));
+                    }
+                    self.pause = pause;
+                }
                 Msg::Finished(o, d) => {
+                    self.pause = None;
                     let now = Local::now();
                     let last = LastDeploy::new(&o, now, d.as_secs(), self.run_plan.describe());
                     // le mode demo ne remplace pas le vrai dernier deploiement

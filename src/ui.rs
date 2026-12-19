@@ -7,7 +7,7 @@ use crate::health::{Disk, Level, Topic};
 use crate::exec::{fmt_bytes, fmt_secs, LogKind, LogLine};
 use crate::guide;
 use crate::history;
-use crate::runner::{files_summary, FileProgress, FileState, Outcome, StepState};
+use crate::runner::{files_summary, FileProgress, FileState, Outcome, Pause, StepState};
 use crate::theme::*;
 use crate::{App, DockerState, StepView, View};
 use eframe::egui::{
@@ -398,6 +398,7 @@ impl App {
             });
         }
         ui.add_space(14.0);
+        self.pause_card(ui);
         self.action_button(ui);
 
         if self.steps.is_empty()
@@ -431,6 +432,47 @@ impl App {
             ui.add_space(4.0);
             ui.label(RichText::new(src).size(11.0).color(MUTED));
         });
+    }
+
+    /// Pi injoignable : le deploiement attend que le VPN soit coupe et que l'on clique.
+    fn pause_card(&mut self, ui: &mut Ui) {
+        let Some(pause) = self.pause else { return };
+        let mut clicked = false;
+        let card = egui::Frame::NONE
+            .fill(tint(WARN, 20))
+            .stroke(Stroke::new(1.0, tint(WARN, 100)))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("En pause : le Pi est injoignable").font(sb(14.5)).color(TEXT));
+                let text = match pause {
+                    Pause::Waiting { retried: true } => {
+                        "Toujours injoignable. Vérifiez que le VPN est bien coupé et que Tailscale est actif, \
+                         puis réessayez."
+                    }
+                    _ => "Coupez le VPN d'entreprise, puis cliquez sur « Reprendre ». Rien n'a encore été envoyé.",
+                };
+                ui.label(RichText::new(text).size(12.5).color(TEXT_2));
+                ui.add_space(8.0);
+                if pause == Pause::Checking {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(44.0);
+                        ui.add(egui::Spinner::new().size(13.0).color(WARN));
+                        ui.label(RichText::new("Connexion au Pi…").color(WARN));
+                    });
+                } else {
+                    let w = ui.available_width();
+                    clicked = primary_button(ui, "▶   VPN coupé, reprendre", vec2(w, 44.0)).clicked();
+                }
+            });
+        if std::mem::take(&mut self.scroll_to_pause) {
+            ui.scroll_to_rect(card.response.rect.expand(8.0), None);
+        }
+        ui.add_space(12.0);
+        if clicked {
+            self.resume_run();
+        }
     }
 
     fn action_button(&mut self, ui: &mut Ui) {

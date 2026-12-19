@@ -52,6 +52,11 @@ impl StepKind {
         matches!(self, Self::DbDump | Self::DbFetch | Self::DbRestore)
     }
 
+    /// Premiere etape d'un groupe a joindre le Pi : sa connexion est verifiee avant.
+    fn opens_pi(self) -> bool {
+        matches!(self, Self::Transfer | Self::DbDump)
+    }
+
     /// Groupe d'affichage dans la timeline.
     pub fn phase(self) -> &'static str {
         match self {
@@ -188,8 +193,19 @@ pub enum Outcome {
     Cancelled,
 }
 
+/// Pi injoignable : le deploiement attend l'utilisateur (VPN d'entreprise a couper).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pause {
+    /// Bouton « Reprendre » attendu, sans limite de temps. `retried` : deja clique, sans succes.
+    Waiting { retried: bool },
+    /// Bouton clique : nouvel essai de connexion.
+    Checking,
+}
+
 pub enum Msg {
     Log(LogLine),
+    /// None : le Pi repond, le deploiement continue.
+    Pause(Option<Pause>),
     Step(usize, StepState),
     /// Etat de tous les fichiers copies par l'etape.
     Files(usize, Vec<FileProgress>),
@@ -210,6 +226,7 @@ pub fn spawn(
     tx: Sender<Msg>,
     ctx: eframe::egui::Context,
     cancel: Arc<AtomicBool>,
+    resume: Arc<AtomicBool>,
 ) {
     let log = Logger::new(tx.clone(), ctx.clone(), Msg::Log);
     let runner = Runner {
@@ -221,6 +238,8 @@ pub fn spawn(
         dump_file: None,
         current: 0,
         files: RefCell::new(Vec::new()),
+        resume,
+        pi_ok: false,
     };
     std::thread::spawn(move || runner.run());
 }
@@ -237,6 +256,27 @@ struct Runner {
     current: usize,
     /// Fichiers copies par l'etape en cours.
     files: RefCell<Vec<FileProgress>>,
+    /// Leve par le bouton « Reprendre » pendant une pause.
+    resume: Arc<AtomicBool>,
+    /// Le Pi a deja repondu pendant ce deploiement.
+    pi_ok: bool,
+}
+
+/// Apres le clic, duree pendant laquelle un echec immediat (nom inconnu, reseau absent) est
+/// retente : Windows et Tailscale mettent quelques secondes a retablir la route sans VPN.
+const PI_SETTLE: Duration = Duration::from_secs(8);
+
+/// Attend le clic sur « Reprendre », sans limite de temps, ou l'annulation.
+fn wait_resume(resume: &AtomicBool, cancel: &AtomicBool) -> Result<(), String> {
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CANCELLED.into());
+        }
+        if resume.swap(false, Ordering::Relaxed) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 impl Runner {
@@ -416,7 +456,59 @@ impl Runner {
         self.send(Msg::Finished(outcome, t0.elapsed()));
     }
 
+    /// Verifie que le Pi repond en ssh ; sinon met le deploiement en pause jusqu'au clic sur
+    /// « Reprendre », autant de fois qu'il le faut. Rien n'a encore ete envoye.
+    fn await_pi(&self) -> Result<(), String> {
+        self.log(LogKind::Info, "🔌 Vérification de la connexion au Pi");
+        if self.pi_answers(false)? {
+            return Ok(());
+        }
+        let mut retried = false;
+        loop {
+            self.log(
+                LogKind::Warn,
+                "⏸ Pi injoignable : coupez le VPN d'entreprise, puis cliquez sur « Reprendre ».",
+            );
+            self.resume.store(false, Ordering::Relaxed);
+            self.send(Msg::Pause(Some(Pause::Waiting { retried })));
+            wait_resume(&self.resume, &self.ex.cancel)?;
+            self.send(Msg::Pause(Some(Pause::Checking)));
+            self.log(LogKind::Info, "▶ Reprise demandée : nouvel essai");
+            let clicked = Instant::now();
+            loop {
+                if self.pi_answers(true)? {
+                    self.log(LogKind::Ok, "✔ Le Pi répond, le déploiement continue");
+                    self.send(Msg::Pause(None));
+                    return Ok(());
+                }
+                if clicked.elapsed() >= PI_SETTLE {
+                    break;
+                }
+                self.ex.sleep(Duration::from_secs(2))?;
+            }
+            retried = true;
+        }
+    }
+
+    /// Connexion ssh d'essai ; Err seulement si le deploiement est annule.
+    fn pi_answers(&self, resumed: bool) -> Result<bool, String> {
+        if demo_mode() {
+            // la demo montre la pause une fois
+            self.ex.sleep(Duration::from_millis(1200))?;
+            return Ok(resumed);
+        }
+        match self.ex.run(self.ssh("exit")) {
+            Ok(()) => Ok(true),
+            Err(e) if e == CANCELLED => Err(e),
+            Err(_) => Ok(false),
+        }
+    }
+
     fn exec_step(&mut self, step: StepKind) -> StepRes {
+        if step.opens_pi() && !self.pi_ok {
+            self.await_pi()?;
+            self.pi_ok = true;
+        }
         if demo_mode() {
             return self.demo_step(step);
         }
@@ -1014,6 +1106,33 @@ impl Runner {
                 self.ex.sleep(Duration::from_millis(1500))?;
                 Ok(StepResult::Done(Some("42 tables".into())))
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pause_ends_on_resume_or_cancel() {
+        let (resume, cancel) = (AtomicBool::new(true), AtomicBool::new(false));
+        assert_eq!(wait_resume(&resume, &cancel), Ok(()));
+        assert!(!resume.load(Ordering::Relaxed), "un clic ne sert qu'une fois");
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(wait_resume(&resume, &cancel), Err(CANCELLED.to_string()));
+    }
+
+    /// Quel que soit le plan, la connexion est verifiee avant tout acces au Pi.
+    #[test]
+    fn pi_is_checked_before_first_access() {
+        use StepKind::*;
+        for (back, front, db_sync) in
+            [(true, true, true), (true, false, false), (false, true, false), (false, false, true)]
+        {
+            let steps = Plan { back, front, db_sync }.steps();
+            let uses_pi = |s: &StepKind| matches!(s, Transfer | RemoteLoad | Restart | Cleanup | DbDump | DbFetch);
+            assert!(steps.iter().find(|s| uses_pi(s)).is_some_and(|s| s.opens_pi()));
         }
     }
 }

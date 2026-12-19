@@ -40,7 +40,7 @@ L'utilisateur lance l'application par un raccourci situé dans le dossier parent
 ## Vérifier un changement
 
 - `target\release\deploy-gui.exe --demo` : déploiement complet simulé (~40 s), lancé tout seul
-  dès que Docker répond. Aucune commande de déploiement ni ssh, historique non écrit.
+  dès que Docker répond ; il montre la pause « Pi injoignable » et attend le clic sur « Reprendre ». Aucune commande de déploiement ni ssh, historique non écrit.
   Toute nouvelle étape ou tout nouvel accès au Pi doit avoir sa branche `runner::demo_mode()`.
 - `cargo t -- --ignored` contacte le vrai Pi : seulement si c'est voulu.
 - Ne jamais lancer un vrai déploiement pour tester : il touche la prod et recrée la base locale.
@@ -81,6 +81,10 @@ Le travail se fait dans des threads qui envoient des messages par `mpsc` et appe
 - Libérer `Backend` (`self.backend = None`) arrête le suivi et coupe sa connexion ssh.
 - Une étape de build ou de livraison en échec arrête tout ; une étape DB en échec ne fait que
   sauter les étapes DB suivantes (`Outcome::DbSyncFailed`).
+- **Pause avant le Pi** (`Runner::await_pi`) : le build peut avoir besoin du VPN d'entreprise, qui
+  détourne l'adresse du Pi. Avant la première étape qui le joint (`StepKind::opens_pi`), une
+  connexion ssh d'essai ; en échec, le déploiement attend le bouton « Reprendre », sans limite de
+  temps, et recommence l'essai. Rien n'est envoyé avant.
 - `Restart` utilise `--no-deps` pour ne pas redémarrer le back quand seul le front est déployé.
 - La racine du projet est ce dossier : premier parent de l'exe (ou du dossier courant) contenant
   `docker-compose.yml` et `deploy.toml`. Les fichiers du même nom dans `..` ne sont plus lus.
