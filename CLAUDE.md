@@ -40,7 +40,7 @@ L'utilisateur lance l'application par un raccourci situé dans le dossier parent
 ## Vérifier un changement
 
 - `target\release\deploy-gui.exe --demo` : déploiement complet simulé (~40 s), lancé tout seul
-  dès que Docker répond ; il montre les deux pauses (Docker Hub, puis Pi) et attend à chaque fois le clic sur
+  dès que Docker répond ; il montre les trois pauses (npm, Docker Hub, puis Pi) et attend à chaque fois le clic sur
   « Reprendre ». Aucune commande de déploiement ni ssh, historique non écrit.
   Toute nouvelle étape ou tout nouvel accès au Pi doit avoir sa branche `runner::demo_mode()`.
 - `cargo t -- --ignored` contacte le vrai Pi : seulement si c'est voulu.
@@ -82,9 +82,12 @@ Le travail se fait dans des threads qui envoient des messages par `mpsc` et appe
 - Libérer `Backend` (`self.backend = None`) arrête le suivi et coupe sa connexion ssh.
 - Une étape de build ou de livraison en échec arrête tout ; une étape DB en échec ne fait que
   sauter les étapes DB suivantes (`Outcome::DbSyncFailed`).
-- **Pause au build d'une image** (`Runner::docker_build`) : Docker Desktop passe par le proxy
-  d'entreprise, inconnu sans VPN. Si le build échoue sur une erreur réseau (`is_network_error`), le
-  déploiement attend « Reprendre » puis reconstruit cette image ; toute autre erreur l'arrête.
+- **Pause de `npm ci` et du build d'une image** (`Runner::run_or_pause`) : le registre npm et le
+  proxy de Docker Desktop sont ceux de l'entreprise, inconnus sans VPN. Si la commande échoue sur une
+  erreur réseau (`is_npm_network_error`, `is_docker_network_error`), le déploiement attend
+  « Reprendre » puis la relance seule ; toute autre erreur l'arrête.
+- `npm ci` est ignoré d'après `node_modules/.package-lock.json` (`npm_ci_needed`), écrit par npm à la
+  fin d'une installation réussie : après un échec, `node_modules` existe mais il est incomplet.
 - **Pause avant le Pi** (`Runner::await_pi`) : le build peut avoir besoin du VPN d'entreprise, qui
   détourne l'adresse du Pi. Avant la première étape qui le joint (`StepKind::opens_pi`), une
   connexion ssh d'essai ; en échec, le déploiement attend le bouton « Reprendre », sans limite de

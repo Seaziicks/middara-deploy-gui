@@ -99,7 +99,7 @@ struct App {
 
     run_rx: Option<Receiver<Msg>>,
     cancel: Arc<AtomicBool>,
-    /// Pi ou Docker Hub injoignable : deploiement en pause, et signal du bouton « Reprendre ».
+    /// Pi, Docker Hub ou registre npm injoignable : deploiement en pause, et signal du bouton « Reprendre ».
     pause: Option<Pause>,
     /// La pause vient de s'afficher : a amener a l'ecran, la timeline a pu defiler.
     scroll_to_pause: bool,
@@ -286,7 +286,7 @@ impl App {
         runner::spawn(cfg.clone(), plan, tx, self.ctx.clone(), self.cancel.clone(), self.resume.clone());
     }
 
-    /// Clic sur « Reprendre » : le deploiement reessaie de joindre le Pi ou Docker Hub.
+    /// Clic sur « Reprendre » : le deploiement reessaie (Pi, Docker Hub ou npm).
     fn resume_run(&mut self) {
         self.pause = self.pause.map(|p| Pause::Checking(p.blocked())); // sans attendre le runner : pas de double clic
         self.resume.store(true, Ordering::Relaxed);

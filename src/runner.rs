@@ -224,6 +224,8 @@ pub enum Outcome {
 pub enum Blocked {
     /// Le VPN d'entreprise detourne son adresse : a couper.
     Pi,
+    /// npm telecharge depuis le registre d'entreprise, injoignable sans VPN : a activer.
+    Npm,
     /// Docker Desktop passe par le proxy d'entreprise, inconnu sans VPN : a activer.
     DockerHub,
 }
@@ -324,17 +326,52 @@ fn wait_resume(resume: &AtomicBool, cancel: &AtomicBool) -> Result<(), String> {
 
 /// Docker Hub (ou les paquets installes par un Dockerfile) injoignable, d'apres une ligne de
 /// `docker buildx` ; les autres erreurs de build ne se reglent pas avec le VPN.
-fn is_network_error(line: &str) -> bool {
-    const NEEDLES: [&str; 6] = [
-        "failed to fetch oauth token",
-        "failed to fetch anonymous token",
-        "failed to do request",
-        "no such host",
-        "tls handshake timeout",
-        "temporary error (try again later)", // apk
-    ];
+fn is_docker_network_error(line: &str) -> bool {
+    contains_any(
+        line,
+        &[
+            "failed to fetch oauth token",
+            "failed to fetch anonymous token",
+            "failed to do request",
+            "no such host",
+            "tls handshake timeout",
+            "temporary error (try again later)", // apk
+        ],
+    )
+}
+
+/// Registre npm injoignable, d'apres une ligne de `npm ci`. npm 10 plante souvent dans ce cas,
+/// avec pour seul message « Exit handler never called! » : la vraie cause n'est que dans son journal.
+fn is_npm_network_error(line: &str) -> bool {
+    contains_any(
+        line,
+        &[
+            "exit handler never called",
+            "npm error network",
+            "enotfound",
+            "eai_again",
+            "econnreset",
+            "econnrefused",
+            "etimedout",
+        ],
+    )
+}
+
+/// `needles` en minuscules.
+fn contains_any(line: &str, needles: &[&str]) -> bool {
     let line = line.to_lowercase();
-    NEEDLES.iter().any(|n| line.contains(n))
+    needles.iter().any(|n| line.contains(n))
+}
+
+/// npm ci seulement si l'installation est absente, inachevee ou plus vieille que package-lock.json.
+/// npm n'ecrit `node_modules/.package-lock.json` qu'a la fin d'une installation reussie : le dossier
+/// seul ne prouve rien, un npm ci en echec le laisse incomplet et plus recent que package-lock.json.
+fn npm_ci_needed(front: &Path) -> bool {
+    let mtime = |p: &str| std::fs::metadata(front.join(p)).and_then(|m| m.modified());
+    match (mtime("node_modules/.package-lock.json"), mtime("package-lock.json")) {
+        (Ok(installed), Ok(lock)) => lock > installed,
+        _ => true,
+    }
 }
 
 impl Runner {
@@ -547,6 +584,9 @@ impl Runner {
             LogKind::Warn,
             match blocked {
                 Blocked::Pi => "⏸ Pi injoignable : coupez le VPN d'entreprise, puis cliquez sur « Reprendre ».",
+                Blocked::Npm => {
+                    "⏸ Registre npm injoignable : activez le VPN d'entreprise, puis cliquez sur « Reprendre »."
+                }
                 Blocked::DockerHub => {
                     "⏸ Docker Hub injoignable : activez le VPN d'entreprise, puis cliquez sur « Reprendre »."
                 }
@@ -558,6 +598,39 @@ impl Runner {
         self.send(Msg::Pause(Some(Pause::Checking(blocked))));
         self.log(LogKind::Info, "▶ Reprise demandée : nouvel essai");
         Ok(())
+    }
+
+    /// Lance `cmd` ; s'il echoue a cause du reseau (d'apres ses lignes), pause puis nouvel essai,
+    /// autant de fois qu'il le faut. Toute autre erreur est renvoyee.
+    fn run_or_pause(
+        &self,
+        blocked: Blocked,
+        is_network_error: fn(&str) -> bool,
+        cmd: impl Fn() -> Command,
+    ) -> Result<(), String> {
+        let mut retried = false;
+        loop {
+            let network = Arc::new(AtomicBool::new(false));
+            let ex = Exec {
+                log: self.ex.log.tap({
+                    let network = network.clone();
+                    move |line| {
+                        if is_network_error(&line.text) {
+                            network.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }),
+                cancel: self.ex.cancel.clone(),
+            };
+            match ex.run(cmd()) {
+                Err(e) if e != CANCELLED && network.load(Ordering::Relaxed) => {
+                    self.pause(blocked, retried)?;
+                    self.send(Msg::Pause(None)); // la commande qui repart se suit dans le journal
+                    retried = true;
+                }
+                r => return r,
+            }
+        }
     }
 
     /// Connexion ssh d'essai ; Err seulement si le deploiement est annule.
@@ -719,18 +792,14 @@ impl Runner {
 
     fn npm_install(&self) -> StepRes {
         let dir = self.cfg.front_dir();
-        let mtime = |p: PathBuf| std::fs::metadata(p).and_then(|m| m.modified());
-        // npm ci seulement si node_modules est absent ou plus vieux que package-lock.json
-        let needed = match (mtime(dir.join("node_modules")), mtime(dir.join("package-lock.json"))) {
-            (Ok(modules), Ok(lock)) => lock > modules,
-            _ => true,
-        };
-        if !needed {
+        if !npm_ci_needed(&dir) {
             return Ok(StepResult::Skipped("node_modules à jour, npm ci ignoré".into()));
         }
-        let mut c = Command::new("npm.cmd");
-        c.arg("ci").current_dir(&dir);
-        self.ex.run(c)?;
+        self.run_or_pause(Blocked::Npm, is_npm_network_error, || {
+            let mut c = Command::new("npm.cmd");
+            c.arg("ci").current_dir(&dir);
+            c
+        })?;
         Ok(StepResult::Done(Some("npm ci".into())))
     }
 
@@ -749,31 +818,8 @@ impl Runner {
         ];
         args.extend_from_slice(extra);
         args.extend(["-f", &dockerfile, &dir]);
-
-        // Reseau en cause : pause, puis nouveau build de cette image, autant de fois qu'il le faut.
-        let mut retried = false;
-        loop {
-            let network = Arc::new(AtomicBool::new(false));
-            let ex = Exec {
-                log: self.ex.log.tap({
-                    let network = network.clone();
-                    move |line| {
-                        if is_network_error(&line.text) {
-                            network.store(true, Ordering::Relaxed);
-                        }
-                    }
-                }),
-                cancel: self.ex.cancel.clone(),
-            };
-            match ex.run(self.buildx(&args)) {
-                Err(e) if e != CANCELLED && network.load(Ordering::Relaxed) => {
-                    self.pause(Blocked::DockerHub, retried)?;
-                    self.send(Msg::Pause(None)); // le build qui repart se suit dans le journal
-                    retried = true;
-                }
-                r => return r.map(|()| StepResult::Done(None)),
-            }
-        }
+        self.run_or_pause(Blocked::DockerHub, is_docker_network_error, || self.buildx(&args))?;
+        Ok(StepResult::Done(None))
     }
 
     /// Commande `docker buildx`, avec le proxy d'entreprise s'il est joignable.
@@ -1122,7 +1168,15 @@ impl Runner {
                 cmd("netstat -aon");
                 Ok(StepResult::Done(Some("port 4888 déjà libre".into())))
             }
-            NpmInstall => Ok(StepResult::Skipped("node_modules à jour, npm ci ignoré".into())),
+            NpmInstall => {
+                cmd("npm.cmd ci");
+                self.demo_out(&["npm error Exit handler never called!"], 600)?;
+                // la demo montre la pause une fois
+                self.pause(Blocked::Npm, false)?;
+                self.send(Msg::Pause(None));
+                self.demo_out(&["added 1012 packages in 21s"], 600)?;
+                Ok(StepResult::Done(Some("npm ci".into())))
+            }
             BuildFront => {
                 cmd("npm.cmd run build");
                 self.demo_out(&[
@@ -1221,7 +1275,7 @@ mod tests {
     }
 
     #[test]
-    fn network_errors_of_a_build() {
+    fn docker_network_errors() {
         for line in [
             // sans VPN : Docker Desktop cherche le proxy d'entreprise
             "#2 ERROR: failed to do request: Head \"https://registry-1.docker.io/v2/library/nginx/manifests/alpine\": \
@@ -1231,15 +1285,102 @@ mod tests {
              wsarecv: An existing connection was forcibly closed by the remote host.",
             "#6 5.1 WARNING: fetching https://dl-cdn.alpinelinux.org/alpine/v3.22/main: temporary error (try again later)",
         ] {
-            assert!(is_network_error(line), "{line}");
+            assert!(is_docker_network_error(line), "{line}");
         }
         for line in [
             "ERROR: failed to build: failed to solve: process \"/bin/sh -c dos2unix x\" did not complete successfully: exit code: 1",
             "ERROR: failed to calculate checksum of ref: \"/dist/middara-frontend/browser\": not found",
             "#10 exporting to image",
         ] {
-            assert!(!is_network_error(line), "{line}");
+            assert!(!is_docker_network_error(line), "{line}");
         }
+    }
+
+    #[test]
+    fn npm_network_errors() {
+        for line in [
+            "npm error Exit handler never called!", // npm 10.9 sans VPN
+            "npm error code ENOTFOUND",
+            "npm error network request to https://registre.exemple.local/rxjs failed, reason: read ECONNRESET",
+        ] {
+            assert!(is_npm_network_error(line), "{line}");
+        }
+        for line in [
+            "npm error `npm ci` can only install packages when your package.json and package-lock.json are in sync.",
+            "npm error code ERESOLVE",
+            "npm warn deprecated glob@7.2.3: Old versions of glob are not supported",
+        ] {
+            assert!(!is_npm_network_error(line), "{line}");
+        }
+    }
+
+    /// Un npm ci en echec laisse node_modules incomplet, mais recent : il faut recommencer.
+    #[test]
+    fn unfinished_npm_ci_is_run_again() {
+        let dir = std::env::temp_dir().join(format!("deploy-gui-npm-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("node_modules")).unwrap();
+        std::fs::write(dir.join("package-lock.json"), "{}").unwrap();
+        let unfinished = npm_ci_needed(&dir);
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(dir.join("node_modules/.package-lock.json"), "{}").unwrap();
+        let finished = npm_ci_needed(&dir);
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(dir.join("package-lock.json"), "{ }").unwrap();
+        let outdated = npm_ci_needed(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((unfinished, finished, outdated), (true, false, true));
+    }
+
+    /// Lance des commandes `cmd /c` l'une apres l'autre, en cliquant sur « Reprendre » a chaque
+    /// pause. Renvoie le resultat, le nombre d'essais et les `retried` des pauses.
+    fn run_scripts(scripts: &[&str]) -> (Result<(), String>, usize, Vec<bool>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = eframe::egui::Context::default();
+        let (cancel, resume) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let runner = Runner {
+            cfg: Config { project_dir: std::env::temp_dir(), ..Config::default() },
+            plan: Plan { back: false, front: true, db_sync: false },
+            ex: Exec { log: Logger::new(tx.clone(), ctx.clone(), Msg::Log), cancel },
+            tx,
+            ctx,
+            dump_file: None,
+            current: 0,
+            files: RefCell::new(Vec::new()),
+            resume: resume.clone(),
+            pi_ok: false,
+        };
+        let user = std::thread::spawn(move || {
+            let mut pauses = Vec::new();
+            for msg in rx {
+                if let Msg::Pause(Some(Pause::Waiting { retried, .. })) = msg {
+                    pauses.push(retried);
+                    resume.store(true, Ordering::Relaxed);
+                }
+            }
+            pauses
+        });
+        let tries = std::cell::Cell::new(0);
+        let result = runner.run_or_pause(Blocked::Npm, is_npm_network_error, || {
+            let script = scripts[tries.get()];
+            tries.set(tries.get() + 1);
+            runner.cmd("cmd", &["/c", script])
+        });
+        drop(runner); // ferme le canal : fin du thread
+        (result, tries.get(), user.join().unwrap())
+    }
+
+    #[test]
+    fn network_failure_pauses_then_retries() {
+        let down = "echo npm error Exit handler never called!>&2& exit 1";
+        let (result, tries, pauses) = run_scripts(&[down, down, "exit 0"]);
+        assert_eq!((result, tries, pauses), (Ok(()), 3, vec![false, true]));
+    }
+
+    #[test]
+    fn other_failure_stops_without_pause() {
+        let (result, tries, pauses) = run_scripts(&["echo npm error code ERESOLVE>&2& exit 1"]);
+        assert!(result.is_err());
+        assert_eq!((tries, pauses), (1, vec![]));
     }
 
     /// Front seul, avec ou sans synchro DB : le backend n'est jamais redemarre.

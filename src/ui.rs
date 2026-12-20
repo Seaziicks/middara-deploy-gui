@@ -434,8 +434,8 @@ impl App {
         });
     }
 
-    /// Pi ou Docker Hub injoignable : le deploiement attend que le VPN soit coupe ou active, et
-    /// que l'on clique.
+    /// Pi, Docker Hub ou registre npm injoignable : le deploiement attend que le VPN soit coupe ou
+    /// active, et que l'on clique.
     fn pause_card(&mut self, ui: &mut Ui) {
         let Some(pause) = self.pause else { return };
         let (title, todo, still, button, checking) = match pause.blocked() {
@@ -445,6 +445,15 @@ impl App {
                 "Toujours injoignable. Vérifiez que le VPN est bien coupé et que Tailscale est actif, puis réessayez.",
                 "▶   VPN coupé, reprendre",
                 "Connexion au Pi…",
+            ),
+            Blocked::Npm => (
+                "En pause : le registre npm est injoignable",
+                "Il faut probablement activer le VPN d'entreprise. Cliquez ensuite sur « Reprendre » : seul npm ci \
+                 sera relancé.",
+                "npm ci échoue encore. Vérifiez que le VPN est bien connecté, puis réessayez. La cause exacte est \
+                 dans le journal de npm, dont le chemin est affiché à droite.",
+                "▶   VPN activé, reprendre",
+                "Reprise de npm ci…",
             ),
             Blocked::DockerHub => (
                 "En pause : Docker Hub est injoignable",
