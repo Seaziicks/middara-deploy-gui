@@ -219,18 +219,35 @@ pub enum Outcome {
     Cancelled,
 }
 
-/// Pi injoignable : le deploiement attend l'utilisateur (VPN d'entreprise a couper).
+/// Ce que le deploiement n'arrive pas a joindre.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Blocked {
+    /// Le VPN d'entreprise detourne son adresse : a couper.
+    Pi,
+    /// Docker Desktop passe par le proxy d'entreprise, inconnu sans VPN : a activer.
+    DockerHub,
+}
+
+/// Deploiement en pause : il attend que l'utilisateur active ou coupe le VPN.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Pause {
     /// Bouton « Reprendre » attendu, sans limite de temps. `retried` : deja clique, sans succes.
-    Waiting { retried: bool },
-    /// Bouton clique : nouvel essai de connexion.
-    Checking,
+    Waiting { blocked: Blocked, retried: bool },
+    /// Bouton clique : nouvel essai.
+    Checking(Blocked),
+}
+
+impl Pause {
+    pub fn blocked(self) -> Blocked {
+        match self {
+            Self::Waiting { blocked, .. } | Self::Checking(blocked) => blocked,
+        }
+    }
 }
 
 pub enum Msg {
     Log(LogLine),
-    /// None : le Pi repond, le deploiement continue.
+    /// None : le deploiement continue.
     Pause(Option<Pause>),
     Step(usize, StepState),
     /// Etat de tous les fichiers copies par l'etape.
@@ -303,6 +320,21 @@ fn wait_resume(resume: &AtomicBool, cancel: &AtomicBool) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Docker Hub (ou les paquets installes par un Dockerfile) injoignable, d'apres une ligne de
+/// `docker buildx` ; les autres erreurs de build ne se reglent pas avec le VPN.
+fn is_network_error(line: &str) -> bool {
+    const NEEDLES: [&str; 6] = [
+        "failed to fetch oauth token",
+        "failed to fetch anonymous token",
+        "failed to do request",
+        "no such host",
+        "tls handshake timeout",
+        "temporary error (try again later)", // apk
+    ];
+    let line = line.to_lowercase();
+    NEEDLES.iter().any(|n| line.contains(n))
 }
 
 impl Runner {
@@ -491,15 +523,7 @@ impl Runner {
         }
         let mut retried = false;
         loop {
-            self.log(
-                LogKind::Warn,
-                "⏸ Pi injoignable : coupez le VPN d'entreprise, puis cliquez sur « Reprendre ».",
-            );
-            self.resume.store(false, Ordering::Relaxed);
-            self.send(Msg::Pause(Some(Pause::Waiting { retried })));
-            wait_resume(&self.resume, &self.ex.cancel)?;
-            self.send(Msg::Pause(Some(Pause::Checking)));
-            self.log(LogKind::Info, "▶ Reprise demandée : nouvel essai");
+            self.pause(Blocked::Pi, retried)?;
             let clicked = Instant::now();
             loop {
                 if self.pi_answers(true)? {
@@ -514,6 +538,26 @@ impl Runner {
             }
             retried = true;
         }
+    }
+
+    /// Met le deploiement en pause jusqu'au clic sur « Reprendre » ; Err s'il est annule.
+    /// L'appelant reessaie, puis envoie `Msg::Pause(None)` ou remet en pause.
+    fn pause(&self, blocked: Blocked, retried: bool) -> Result<(), String> {
+        self.log(
+            LogKind::Warn,
+            match blocked {
+                Blocked::Pi => "⏸ Pi injoignable : coupez le VPN d'entreprise, puis cliquez sur « Reprendre ».",
+                Blocked::DockerHub => {
+                    "⏸ Docker Hub injoignable : activez le VPN d'entreprise, puis cliquez sur « Reprendre »."
+                }
+            },
+        );
+        self.resume.store(false, Ordering::Relaxed);
+        self.send(Msg::Pause(Some(Pause::Waiting { blocked, retried })));
+        wait_resume(&self.resume, &self.ex.cancel)?;
+        self.send(Msg::Pause(Some(Pause::Checking(blocked))));
+        self.log(LogKind::Info, "▶ Reprise demandée : nouvel essai");
+        Ok(())
     }
 
     /// Connexion ssh d'essai ; Err seulement si le deploiement est annule.
@@ -705,7 +749,36 @@ impl Runner {
         ];
         args.extend_from_slice(extra);
         args.extend(["-f", &dockerfile, &dir]);
-        let mut c = self.cmd("docker", &args);
+
+        // Reseau en cause : pause, puis nouveau build de cette image, autant de fois qu'il le faut.
+        let mut retried = false;
+        loop {
+            let network = Arc::new(AtomicBool::new(false));
+            let ex = Exec {
+                log: self.ex.log.tap({
+                    let network = network.clone();
+                    move |line| {
+                        if is_network_error(&line.text) {
+                            network.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }),
+                cancel: self.ex.cancel.clone(),
+            };
+            match ex.run(self.buildx(&args)) {
+                Err(e) if e != CANCELLED && network.load(Ordering::Relaxed) => {
+                    self.pause(Blocked::DockerHub, retried)?;
+                    self.send(Msg::Pause(None)); // le build qui repart se suit dans le journal
+                    retried = true;
+                }
+                r => return r.map(|()| StepResult::Done(None)),
+            }
+        }
+    }
+
+    /// Commande `docker buildx`, avec le proxy d'entreprise s'il est joignable.
+    fn buildx(&self, args: &[&str]) -> Command {
+        let mut c = self.cmd("docker", args);
         // buildx s'authentifie lui-meme aupres de Docker Hub, sans le proxy de Docker Desktop : le
         // VPN d'entreprise coupe cette connexion directe.
         if let Some(proxy) = &self.cfg.docker.proxy {
@@ -716,8 +789,7 @@ impl Runner {
                 self.log(LogKind::Info, "🌐 Proxy d'entreprise injoignable : build en connexion directe");
             }
         }
-        self.ex.run(c)?;
-        Ok(StepResult::Done(None))
+        c
     }
 
     /// `docker save image` -> fichier .tar, avec progression (total estime par la
@@ -1068,6 +1140,12 @@ impl Runner {
             ImageBack | ImageFront => {
                 let name = if step == ImageBack { "backend" } else { "frontend" };
                 cmd(&format!("docker buildx build --platform linux/arm64 -t middara-{name}:latest --load --progress=plain ..."));
+                if step == ImageBack {
+                    // la demo montre la pause une fois
+                    self.demo_out(&["ERROR: failed to solve: nginx:alpine: failed to do request: no such host"], 600)?;
+                    self.pause(Blocked::DockerHub, false)?;
+                    self.send(Msg::Pause(None));
+                }
                 self.demo_out(&[
                     "#0 building with \"desktop-linux\" instance using docker driver",
                     "#1 [internal] load build definition from Dockerfile",
@@ -1140,6 +1218,28 @@ mod tests {
         assert!(!resume.load(Ordering::Relaxed), "un clic ne sert qu'une fois");
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(wait_resume(&resume, &cancel), Err(CANCELLED.to_string()));
+    }
+
+    #[test]
+    fn network_errors_of_a_build() {
+        for line in [
+            // sans VPN : Docker Desktop cherche le proxy d'entreprise
+            "#2 ERROR: failed to do request: Head \"https://registry-1.docker.io/v2/library/nginx/manifests/alpine\": \
+             connecting to proxy.exemple.local:8080: dial tcp: lookup proxy.exemple.local: no such host",
+            // avec VPN, sans BUILD_PROXY : connexion directe coupee
+            "ERROR: failed to build: failed to solve: failed to fetch oauth token: Post \"https://auth.docker.io/token\": \
+             wsarecv: An existing connection was forcibly closed by the remote host.",
+            "#6 5.1 WARNING: fetching https://dl-cdn.alpinelinux.org/alpine/v3.22/main: temporary error (try again later)",
+        ] {
+            assert!(is_network_error(line), "{line}");
+        }
+        for line in [
+            "ERROR: failed to build: failed to solve: process \"/bin/sh -c dos2unix x\" did not complete successfully: exit code: 1",
+            "ERROR: failed to calculate checksum of ref: \"/dist/middara-frontend/browser\": not found",
+            "#10 exporting to image",
+        ] {
+            assert!(!is_network_error(line), "{line}");
+        }
     }
 
     /// Front seul, avec ou sans synchro DB : le backend n'est jamais redemarre.

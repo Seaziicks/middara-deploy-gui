@@ -7,7 +7,7 @@ use crate::health::{Disk, Level, Topic};
 use crate::exec::{fmt_bytes, fmt_secs, LogKind, LogLine};
 use crate::guide;
 use crate::history;
-use crate::runner::{files_summary, FileProgress, FileState, Outcome, Pause, StepState};
+use crate::runner::{files_summary, Blocked, FileProgress, FileState, Outcome, Pause, StepState};
 use crate::theme::*;
 use crate::{App, DockerState, StepView, View};
 use eframe::egui::{
@@ -434,9 +434,28 @@ impl App {
         });
     }
 
-    /// Pi injoignable : le deploiement attend que le VPN soit coupe et que l'on clique.
+    /// Pi ou Docker Hub injoignable : le deploiement attend que le VPN soit coupe ou active, et
+    /// que l'on clique.
     fn pause_card(&mut self, ui: &mut Ui) {
         let Some(pause) = self.pause else { return };
+        let (title, todo, still, button, checking) = match pause.blocked() {
+            Blocked::Pi => (
+                "En pause : le Pi est injoignable",
+                "Coupez le VPN d'entreprise, puis cliquez sur « Reprendre ». Rien n'a encore été envoyé.",
+                "Toujours injoignable. Vérifiez que le VPN est bien coupé et que Tailscale est actif, puis réessayez.",
+                "▶   VPN coupé, reprendre",
+                "Connexion au Pi…",
+            ),
+            Blocked::DockerHub => (
+                "En pause : Docker Hub est injoignable",
+                "Il faut probablement activer le VPN d'entreprise. Cliquez ensuite sur « Reprendre » : seule cette \
+                 image sera reconstruite.",
+                "Toujours injoignable. Vérifiez que le VPN est bien connecté et que BUILD_PROXY est rempli dans \
+                 .env.local, puis réessayez.",
+                "▶   VPN activé, reprendre",
+                "Reprise du build…",
+            ),
+        };
         let mut clicked = false;
         let card = egui::Frame::NONE
             .fill(tint(WARN, 20))
@@ -445,25 +464,19 @@ impl App {
             .inner_margin(Margin::same(14))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("En pause : le Pi est injoignable").font(sb(14.5)).color(TEXT));
-                let text = match pause {
-                    Pause::Waiting { retried: true } => {
-                        "Toujours injoignable. Vérifiez que le VPN est bien coupé et que Tailscale est actif, \
-                         puis réessayez."
-                    }
-                    _ => "Coupez le VPN d'entreprise, puis cliquez sur « Reprendre ». Rien n'a encore été envoyé.",
-                };
+                ui.label(RichText::new(title).font(sb(14.5)).color(TEXT));
+                let text = if matches!(pause, Pause::Waiting { retried: true, .. }) { still } else { todo };
                 ui.label(RichText::new(text).size(12.5).color(TEXT_2));
                 ui.add_space(8.0);
-                if pause == Pause::Checking {
+                if matches!(pause, Pause::Checking(_)) {
                     ui.horizontal(|ui| {
                         ui.set_min_height(44.0);
                         ui.add(egui::Spinner::new().size(13.0).color(WARN));
-                        ui.label(RichText::new("Connexion au Pi…").color(WARN));
+                        ui.label(RichText::new(checking).color(WARN));
                     });
                 } else {
                     let w = ui.available_width();
-                    clicked = primary_button(ui, "▶   VPN coupé, reprendre", vec2(w, 44.0)).clicked();
+                    clicked = primary_button(ui, button, vec2(w, 44.0)).clicked();
                 }
             });
         if std::mem::take(&mut self.scroll_to_pause) {
